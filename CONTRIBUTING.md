@@ -1,4 +1,4 @@
-# From Jerry Abramson
+# From Jerold Abramson
 
 * This project was started, and the majority of the original code written by, Gerd Hoffmann.
 

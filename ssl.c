@@ -4,7 +4,7 @@
  *  Copyright (C) 2014 Andreas Steinmetz <ast@domdv.de>
  *
  *  SSL Client Certificates and logging improovements:
- *    Copyright (C) 2019 Jerry Abramson <jerry@jabramson.com>
+ *    Copyright (C) 2019 Jerold Abramson <jerry@jabramson.com>
  *
  *  SPDX-License-Identifier: GPL-2.0-or-later
  *

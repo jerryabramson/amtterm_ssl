@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Single-binary C project: `amtterm`, an Intel AMT serial-over-lan (SOL) client with TLS support.
-Fork of Gerd Hoffmann's amtterm plus SSL work by Andreas Steinmetz and Jerry Abramson (see CONTRIBUTING.md). GPL v2+.
+Fork of Gerd Hoffmann's amtterm plus SSL work by Andreas Steinmetz and Jerold Abramson (see CONTRIBUTING.md). GPL v2+.
 
 ## Build / verify
 

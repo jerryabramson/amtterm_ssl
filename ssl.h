@@ -6,7 +6,7 @@
  *  Copyright (C) 2014 Andreas Steinmetz <ast@domdv.de>
  *
  *  SSL Client Certificates and logging improvements:
- *    Copyright (C) 2019 Jerry Abramson <jerry@jabramson.com>
+ *    Copyright (C) 2019 Jerold Abramson <jerry@jabramson.com>
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
