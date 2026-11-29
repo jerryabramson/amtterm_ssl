@@ -32,3 +32,15 @@ Fork of Gerd Hoffmann's amtterm plus SSL work by Andreas Steinmetz and Jerold Ab
 - CLI options are defined in three places that must stay in sync: `getopt` string + `usage()` in amtterm.c (including the copyright block `usage()` prints), and `amtterm.man`. Man pages install from `amtterm.man`/`amt-howto.man` (note the `.man`, not `.1`, filenames).
 - Every function has a Doxygen-style `/** ... */` block (`@param`/`@return`) above its definition; new functions need one too. Keep new-file headers matching the existing GPL/SPDX header style.
 - Sources are LF-only; `.gitattributes` pins `eol=lf` (the maintainer's global `core.autocrlf=yes` would otherwise re-introduce CRLF on checkout). Never commit CRLF.
+
+## Session Details
+```
+opencode
+                                   ▄
+  █▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█
+  █  █ █  █ █▀▀▀ █  █ █    █  █ █  █ █▀▀▀
+  ▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+
+  Session   AGENTS.md repository guidance update
+  Continue  opencode -s ses_de511d502ffeaSzfM2gsBPM0iJ
+```
