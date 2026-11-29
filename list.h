@@ -4,6 +4,9 @@
  * Simple doubly linked list implementation.
  *	-- shameless stolen from the linux kernel sources
  *
+ * SPDX-License-Identifier: GPL-2.0-only
+ * See LICENSE for the full license text.
+ *
  * Some of the internal functions ("__xxx") are useful when
  * manipulating whole lists rather than single entries, as
  * sometimes we already know the next/prev entries and we can

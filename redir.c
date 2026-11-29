@@ -3,6 +3,8 @@
  *
  *  Copyright (C) 2007 Gerd Hoffmann <kraxel@redhat.com
  *
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
  *  the Free Software Foundation; either version 2 of the License, or
@@ -66,6 +68,14 @@ static const char *state_desc[] = {
 
 /* ------------------------------------------------------------------ */
 
+/**
+ * Dump a buffer to stderr in classic hex+ASCII layout (16 bytes per line)
+ * for protocol tracing. Used when -d (trace) is enabled.
+ *
+ * @param prefix string printed before each line, e.g. "in "/"out"; NULL for none
+ * @param data   bytes to dump
+ * @param size   number of bytes to dump
+ */
 static void hexdump(const char *prefix, const unsigned char *data, size_t size)
 {
     char ascii[17];
@@ -97,6 +107,16 @@ static void hexdump(const char *prefix, const unsigned char *data, size_t size)
     }
 }
 
+/**
+ * Write raw bytes to the AMT host, hexdumping them first when tracing.
+ * All protocol messages funnel through here; sslwrite() falls through to
+ * plain write() when TLS is not in use.
+ *
+ * @param r     redirection context (also carries the error string buffer)
+ * @param buf   message bytes
+ * @param count number of bytes to write
+ * @return bytes written, or -1 on failure (r->err is set)
+ */
 static ssize_t redir_write(struct redir *r, const char *buf, size_t count)
 {
     int rc;
@@ -107,6 +127,12 @@ static ssize_t redir_write(struct redir *r, const char *buf, size_t count)
     return rc;
 }
 
+/**
+ * Transition the state machine and notify the front end.
+ *
+ * @param r   redirection context
+ * @param new state to enter; r->cb_state is invoked with (old, new)
+ */
 static void redir_state(struct redir *r, enum redir_state new)
 {
     enum redir_state old = r->state;
@@ -118,6 +144,12 @@ static void redir_state(struct redir *r, enum redir_state new)
 
 /* ------------------------------------------------------------------ */
 
+/**
+ * Map a redirection state to its short symbolic name, e.g. "RUN_SOL".
+ *
+ * @param state state to look up
+ * @return static string with the state name, never NULL ("unknown" if out of range)
+ */
 const char *redir_state_name(enum redir_state state)
 {
     const char *name = NULL;
@@ -129,6 +161,13 @@ const char *redir_state_name(enum redir_state state)
     return name;
 }
 
+/**
+ * Map a redirection state to a human-readable description, e.g.
+ * "serial-over-lan active".
+ *
+ * @param state state to look up
+ * @return static description string, never NULL ("unknown" if out of range)
+ */
 const char *redir_state_desc(enum redir_state state)
 {
     const char *desc = NULL;
@@ -140,6 +179,16 @@ const char *redir_state_desc(enum redir_state state)
     return desc;
 }
 
+/**
+ * Open the TCP connection to the AMT host and, when TLS is requested
+ * (cacert set or untrusted mode), perform the TLS handshake via sslinit().
+ * Selects the default port: 16995 when TLS is in play, 16994 otherwise,
+ * unless r->port was given explicitly. Also mirrors the verbosity and
+ * untrusted flags into the tcp/ssl modules.
+ *
+ * @param r redirection context with host/port/credential fields filled in
+ * @return 0 on success; -1 on connect or TLS failure (errno set)
+ */
 int redir_connect(struct redir *r)
 {
     static unsigned char *defport = "16994";
@@ -173,6 +222,14 @@ int redir_connect(struct redir *r)
     return 0;
 }
 
+/**
+ * Send the START_REDIRECTION_SESSION request naming the redirection type
+ * (r->type, normally "SOL "). The server's reply is handled by redir_data(),
+ * which chains into authentication on success.
+ *
+ * @param r redirection context (connected)
+ * @return bytes written, or -1 on write failure
+ */
 int redir_start(struct redir *r)
 {
     unsigned char request[START_REDIRECTION_SESSION_LENGTH] = {
@@ -184,6 +241,14 @@ int redir_start(struct redir *r)
     return redir_write(r, request, sizeof(request));
 }
 
+/**
+ * Send END_REDIRECTION_SESSION, tear down TLS and close the socket.
+ * Transitions directly to REDIR_CLOSED; safe to call once the session
+ * is done.
+ *
+ * @param r redirection context
+ * @return always 0
+ */
 int redir_stop(struct redir *r)
 {
     unsigned char request[END_REDIRECTION_SESSION_LENGTH] = {
@@ -198,6 +263,15 @@ int redir_stop(struct redir *r)
     return 0;
 }
 
+/**
+ * Legacy (pre-digest) session authentication: sends username and password
+ * in the clear in a single AUTHENTICATE_SESSION message. Selected by the
+ * -L command-line option; modern firmware uses the digest handshake in
+ * redir_auth() instead.
+ *
+ * @param r redirection context carrying user/pass
+ * @return bytes written, or -1 on write failure
+ */
 static int redir_auth_old(struct redir *r)
 {
     int ulen = strlen(r->user);
@@ -220,6 +294,24 @@ static int redir_auth_old(struct redir *r)
     return rc;
 }
 
+/**
+ * I/O shim passed to authenticate() in auth.c so the digest handshake can
+ * talk to the AMT host through this module's socket/TLS layer.
+ *
+ * Modes:
+ *  - READ:    blocking-style read of exactly len bytes via sslread(),
+ *             select()-ing with a heartbeat-proportional timeout while the
+ *             TLS layer has no buffered data
+ *  - WRITE:   send len bytes via redir_write()
+ *  - RANDOM:  fill data with pseudo-random bytes (current time from
+ *             gettimeofday) for the digest cnonce
+ *
+ * @param parm struct redir * owning the socket/TLS context
+ * @param data buffer to fill (READ/RANDOM) or send (WRITE)
+ * @param len  byte count
+ * @param mode READ, WRITE or RANDOM
+ * @return 0 on success, -1 on error
+ */
 static int io(void *parm, unsigned char *data, int len, int mode)
 {
     int rc;
@@ -281,6 +373,14 @@ static int io(void *parm, unsigned char *data, int len, int mode)
     return -1;
 }
 
+/**
+ * Authenticate the redirection session. Dispatches to the legacy cleartext
+ * path when -L was given, otherwise runs the HTTP-digest-style handshake in
+ * authenticate() (auth.c) over the io() shim.
+ *
+ * @param r redirection context carrying user/pass and the legacy flag
+ * @return 0 on success, nonzero on failure (see authenticate() codes)
+ */
 int redir_auth(struct redir *r)
 {
     int rc;
@@ -293,6 +393,15 @@ int redir_auth(struct redir *r)
     return rc;
 }
 
+/**
+ * Send START_SOL_REDIRECTION with the negotiated SOL parameters
+ * (buffer sizes, timeouts and heartbeat interval, all 16-bit little-endian,
+ * from RedirectionConstants.h). The RUN_SOL state is entered only when the
+ * success reply arrives in redir_data().
+ *
+ * @param r redirection context (authenticated)
+ * @return bytes written, or -1 on write failure
+ */
 int redir_sol_start(struct redir *r)
 {
     unsigned char request[START_SOL_REDIRECTION_LENGTH] = {
@@ -316,6 +425,14 @@ int redir_sol_start(struct redir *r)
     return redir_write(r, request, sizeof(request));
 }
 
+/**
+ * Request an orderly SOL shutdown (END_SOL_REDIRECTION) and enter
+ * REDIR_CLOSING. The host's END_SOL_REDIRECTION_REPLY then completes the
+ * teardown via redir_stop(). Triggered by the ^] escape in redir_loop().
+ *
+ * @param r redirection context (SOL running)
+ * @return bytes written, or -1 on write failure
+ */
 int redir_sol_stop(struct redir *r)
 {
     unsigned char request[END_SOL_REDIRECTION_LENGTH] = {
@@ -327,6 +444,16 @@ int redir_sol_stop(struct redir *r)
     return redir_write(r, request, sizeof(request));
 }
 
+/**
+ * Wrap keyboard/serial input in a SOL_DATA_TO_HOST message (10-byte
+ * header, payload length as 16-bit little-endian at offset 8) and send it
+ * to the host.
+ *
+ * @param r    redirection context (SOL running)
+ * @param buf  payload bytes
+ * @param blen payload length
+ * @return bytes written, or -1 on write failure
+ */
 int redir_sol_send(struct redir *r, unsigned char *buf, int blen)
 {
     int len = 10+blen;
@@ -343,6 +470,18 @@ int redir_sol_send(struct redir *r, unsigned char *buf, int blen)
     return rc;
 }
 
+/**
+ * Deliver the payload of a buffered SOL_DATA_FROM_HOST message to the
+ * cb_recv callback. The message header (at r->buf) says how many payload
+ * bytes to expect (offset 8, 16-bit LE); whatever is already buffered is
+ * emitted first, and any remainder is pulled from the socket in blocking
+ * mode since it is expected to arrive immediately.
+ *
+ * @param r redirection context whose buf holds a complete SOL_DATA_FROM_HOST
+ *          header plus as much payload as has arrived
+ * @return total bytes consumed from r->buf (caller shifts the ring by this),
+ *         or -1 on socket error (r->err is set)
+ */
 int redir_sol_recv(struct redir *r)
 {
     unsigned char msg[64];
@@ -393,6 +532,26 @@ int redir_sol_recv(struct redir *r)
 static int in_loopback_mode = 0;
 static int powered_off = 0;
 
+/**
+ * Socket-read handler: drains the TLS/plain socket into r->buf and runs the
+ * receive-side protocol state machine, dispatching on the message type in
+ * r->buf[0]:
+ *  - START_REDIRECTION_SESSION_REPLY -> start authentication
+ *  - AUTHENTICATE_SESSION_REPLY      -> start SOL redirection
+ *  - START_SOL_REDIRECTION_REPLY     -> enter REDIR_RUN_SOL
+ *  - heartbeats/pings                -> echoed straight back to the host
+ *  - SOL_DATA_FROM_HOST              -> redir_sol_recv()
+ *  - END_SOL_REDIRECTION_REPLY       -> redir_stop()
+ *  - SOL_CONTROLS_FROM_HOST          -> report COM-port control lines,
+ *                                       loopback mode and system power state
+ * Complete messages are consumed by shifting r->buf; incomplete ones leave
+ * the partial data buffered and return so the select() loop re-arms.
+ * On any failure the context moves to REDIR_ERROR and the connection is
+ * torn down.
+ *
+ * @param r redirection context with an active socket
+ * @return 0 when handled (possibly awaiting more data), -1 on error
+ */
 int redir_data(struct redir *r)
 {
     int rc, bshift;

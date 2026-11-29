@@ -3,6 +3,8 @@
  *
  *  Copyright (C) 2007 Gerd Hoffmann <kraxel@redhat.com
  *
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
  *  the Free Software Foundation; either version 2 of the License, or
@@ -38,6 +40,12 @@ int tcp_verbose;
 
 /* ------------------------------------------------------------------ */
 
+/**
+ * Return a short label for an address family, for diagnostics only.
+ *
+ * @param family PF_INET, PF_INET6, PF_UNIX or other
+ * @return static string "ipv6", "ipv4", "unix", or "????"
+ */
 static char *strfamily(int family)
 {
     switch (family) {
@@ -48,6 +56,20 @@ static char *strfamily(int family)
     return "????";
 }
 
+/**
+ * Resolve host:serv (AI_CANONNAME) and connect a TCP socket, optionally
+ * binding the local end to addr:port first. On success the socket is
+ * switched to O_NONBLOCK, which is what redir.c's select() loop expects.
+ * Note it returns on the first connect attempt that fails outright rather
+ * than trying further addresses.
+ *
+ * @param ai    addrinfo hints (socktype/family); ai_flags is overwritten
+ * @param addr  local bind address, or NULL for any
+ * @param port  local bind port, or NULL for ephemeral
+ * @param host  peer hostname or address string
+ * @param serv  peer service name or port string
+ * @return connected nonblocking socket fd, or -1 on failure
+ */
 int tcp_connect(struct addrinfo *ai,
                 char *addr, char *port,
                 char *host, char *serv)
@@ -123,6 +145,16 @@ int tcp_connect(struct addrinfo *ai,
     return -1;
 }
 
+/**
+ * Create a listening TCP socket on addr:port (AI_PASSIVE lookup,
+ * SO_REUSEADDR, backlog 1) and set it non-blocking. Unused by amtterm
+ * itself; kept from upstream for server-side tools.
+ *
+ * @param ai    addrinfo hints; ai_flags is overwritten
+ * @param addr  local address to bind, or NULL for any
+ * @param port  service name or port string
+ * @return listening socket fd, or -1 if no address could be bound
+ */
 int tcp_listen(struct addrinfo *ai, char *addr, char *port)
 {
     struct addrinfo *res,*e;

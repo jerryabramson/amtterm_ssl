@@ -6,6 +6,8 @@
  *  SSL Client Certificates and logging improovements:
  *    Copyright (C) 2019 Jerry Abramson <jerry@jabramson.com>
  *
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
  *  the Free Software Foundation; either version 2 of the License, or
@@ -29,8 +31,6 @@
 #if defined(USE_OPENSSL)
 #include <openssl/ssl.h>
 #include <openssl/err.h>
-#elif defined(USE_GNUTLS)
-#include <gnutls/gnutls.h>
 #endif
 
 #include "ssl.h"
@@ -46,12 +46,15 @@ struct ctx
 #if defined(USE_OPENSSL)
 	SSL *ssl;
 	SSL_CTX *ctx;
-#elif defined(USE_GNUTLS)
-	gnutls_session_t ssl;
-	gnutls_certificate_credentials_t cred;
 #endif
 };
 
+/**
+ * Allocate a zeroed TLS context bound to an already-connected socket fd.
+ *
+ * @param fd connected socket file descriptor
+ * @return new context, or NULL on allocation failure
+ */
 static struct ctx *newctx(int fd)
 {
 	struct ctx *ctx;
@@ -79,6 +82,18 @@ static struct ctx *newctx(int fd)
 
 
 
+/**
+ * OpenSSL pre-verify hook for server certificates. Deliberately lenient for
+ * AMT appliances, which commonly ship self-signed or expired certs:
+ * expired certificates are always accepted, and when -N was used
+ * (ssl_untrusted) untrusted/unknown-issuer errors are accepted too;
+ * anything else keeps OpenSSL's verdict. Known error codes are named on
+ * stderr when verbose.
+ *
+ * @param preverify OpenSSL's current verdict (1 = accept so far)
+ * @param x509_ctx  store context carrying the verification error code
+ * @return 1 to accept the certificate, otherwise the original verdict
+ */
 static int verify_callback(int preverify, X509_STORE_CTX* x509_ctx)
 {
     /* For error codes, see http://www.openssl.org/docs/apps/verify.html  */
@@ -118,6 +133,27 @@ static int verify_callback(int preverify, X509_STORE_CTX* x509_ctx)
 }
 
 
+/**
+ * Bring up TLS on a connected socket, or return a bare (plaintext) context
+ * when neither a CA file nor untrusted mode is requested.
+ *
+ * Sets a TLS 1.2 minimum, installs the lenient verify_callback, optionally
+ * enables unsafe legacy renegotiation, loads the CA trust source ("ABC"
+ * sentinel = system trust store, otherwise a PEM file), and optionally loads
+ * a PEM client certificate/key pair for mutual TLS (passphrase via the
+ * default passwd callback userdata). The handshake is retried up to 100
+ * times at 10 ms intervals for WANT_READ/WANT_WRITE since the fd is
+ * non-blocking.
+ *
+ * @param fd         connected socket fd
+ * @param untrusted  nonzero to allow insecure server connections (-N)
+ * @param cacert     PEM CA file, "ABC" for the system trust store (-A/-C),
+ *                   or NULL
+ * @param client_cert PEM client certificate for mutual TLS, or NULL
+ * @param client_key  PEM client private key, or NULL
+ * @param passphrase passphrase for client_key ("" = unencrypted prompted earlier)
+ * @return established context, or NULL on failure
+ */
 struct ctx *sslinit(int fd, int untrusted, char *cacert, char *client_cert, char *client_key, char *passphrase)
 {
 	int r;
@@ -224,6 +260,12 @@ struct ctx *sslinit(int fd, int untrusted, char *cacert, char *client_cert, char
 	return NULL;
 }
 
+/**
+ * Shut down and free a TLS context (no-op on the SSL part for a plaintext
+ * context), then free the context itself.
+ *
+ * @param ctx context from sslinit(); invalid afterwards
+ */
 void sslexit(struct ctx *ctx)
 {
 	if(ctx->ssl)
@@ -235,12 +277,29 @@ void sslexit(struct ctx *ctx)
 	free(ctx);
 }
 
+/**
+ * Check whether decrypted bytes are already buffered inside OpenSSL, i.e.
+ * whether a read would succeed without waiting on the socket.
+ *
+ * @param ctx context from sslinit()
+ * @return number of buffered bytes, 0 for plaintext contexts
+ */
 int sslready(struct ctx *ctx)
 {
 	if(ctx->ssl)return SSL_pending(ctx->ssl);
 	else return 0;
 }
 
+/**
+ * Read up to count decrypted bytes from a TLS connection, retrying up to
+ * 100 times (10 ms apart) on WANT_READ/WANT_WRITE since the fd is
+ * non-blocking. Falls through to plain read() for plaintext contexts.
+ *
+ * @param ctx   context from sslinit()
+ * @param buf   destination buffer
+ * @param count maximum bytes to read
+ * @return bytes read, 0 on clean TLS close, or -1 on error
+ */
 ssize_t sslread(struct ctx *ctx,void *buf,size_t count)
 {
 	int l;
@@ -272,6 +331,16 @@ ssize_t sslread(struct ctx *ctx,void *buf,size_t count)
 	return -1;
 }
 
+/**
+ * Write bytes to a TLS connection, retrying up to 100 times (10 ms apart)
+ * on WANT_READ/WANT_WRITE since the fd is non-blocking. Falls through to
+ * plain write() for plaintext contexts.
+ *
+ * @param ctx   context from sslinit()
+ * @param buf   bytes to send
+ * @param count number of bytes to send
+ * @return bytes written, 0 if the peer shut down, or -1 on error
+ */
 ssize_t sslwrite(struct ctx *ctx,const void *buf,size_t count)
 {
 	int l;
@@ -303,239 +372,72 @@ ssize_t sslwrite(struct ctx *ctx,const void *buf,size_t count)
 	return -1;
 }
 
-#elif defined(USE_GNUTLS)
-
-static int vrycb(gnutls_session_t ssl)
-{
-	int r;
-	int type;
-	unsigned int status;
-	gnutls_datum_t msg;
-
-	if((r=gnutls_certificate_verify_peers3(ssl,NULL,&status))<0)
-	{
-		fprintf(stderr,"gnutls_certificate_verify_peers3: %s\n",
-                gnutls_strerror(r));
-		return GNUTLS_E_CERTIFICATE_ERROR;
-	}
-
-	if(status)
-	{
-		type=gnutls_certificate_type_get(ssl);
-		if((r=gnutls_certificate_verification_status_print(status,type,
-                                                           &msg,0))<0)
-		{
-			fprintf(stderr,"gnutls_certificate_verification_"
-                    "status_print %s\n",gnutls_strerror(r));
-		}
-		else
-		{
-			fprintf(stderr,"certificate status: %s\n",msg.data);
-			gnutls_free(msg.data);
-		}
-		return GNUTLS_E_CERTIFICATE_ERROR;
-	}
-
-	return 0;
-}
-
-struct ctx *sslinit(int fd,char *cacert, char *client_cert, char *client_key)
-{
-	int r;
-	const char *e;
-	struct ctx *ctx;
-
-	if(!(ctx=newctx(fd)))return NULL;
-
-	if(!cacert)return ctx;
-
-	if((r=gnutls_global_init()))
-	{
-		fprintf(stderr,"gnutls_global_init: %s\n",gnutls_strerror(r));
-		goto err1;
-	}
-
-	if((r=gnutls_certificate_allocate_credentials(&ctx->cred)))
-	{
-		fprintf(stderr,"gnutls_certificate_allocate_credentials: "
-                "%s\n",gnutls_strerror(r));
-		goto err2;
-	}
-
-	if((r=gnutls_certificate_set_x509_trust_file(ctx->cred,cacert,
-                                                 GNUTLS_X509_FMT_PEM))<0)
-	{
-		fprintf(stderr,"gnutls_certificate_set_x509_trust_file: "
-                "%s\n",gnutls_strerror(r));
-		goto err3;
-	}
-
-	gnutls_certificate_set_verify_function(ctx->cred,vrycb);
-
-	if((r=gnutls_init(&ctx->ssl,GNUTLS_CLIENT)))
-	{
-		fprintf(stderr,"gnutls_init: %s\n",gnutls_strerror(r));
-		goto err3;
-	}
-
-	/* oh well, isn't _that_ easy ?!? :-(  ... compare to openssl ... */
-	if((r=gnutls_priority_set_direct(ctx->ssl,"NONE:+AES-256-CBC:"
-                                     "+AES-128-CBC:+3DES-CBC:+COMP-NULL:+CTYPE-X509:+VERS-SSL3.0:"
-                                     "+SHA256:+SHA1:+RSA:%UNSAFE_RENEGOTIATION",&e)))
-	{
-		fprintf(stderr,"gnutls_priority_set_direct: %s\n",
-                gnutls_strerror(r));
-		if(r==GNUTLS_E_INVALID_REQUEST)
-			fprintf(stderr,"additional info: %s\n",e);
-		goto err4;
-	}
-
-	if((r=gnutls_credentials_set(ctx->ssl,GNUTLS_CRD_CERTIFICATE,
-                                 ctx->cred)))
-	{
-		fprintf(stderr,"gnutls_credentials_set: %s\n",
-                gnutls_strerror(r));
-		goto err4;
-	}
-
-	gnutls_transport_set_int(ctx->ssl,ctx->fd);
-
-	gnutls_handshake_set_timeout(ctx->ssl,GNUTLS_DEFAULT_HANDSHAKE_TIMEOUT);
-
-	do
-	{
-		r=gnutls_handshake(ctx->ssl);
-	} while(r<0&&!gnutls_error_is_fatal(r));
-	if(r<0)
-	{
-		fprintf(stderr,"gnutls_handshake: %s\n",gnutls_strerror(r));
-		goto err4;
-	}
-
-	return ctx;
-
-  err4:	gnutls_deinit(ctx->ssl);
-  err3:	gnutls_certificate_free_credentials(ctx->cred);
-  err2:	gnutls_global_deinit();
-  err1:	free(ctx);
-	return NULL;
-}
-
-void sslexit(struct ctx *ctx)
-{
-	if(ctx->ssl)
-	{
-		gnutls_deinit(ctx->ssl);
-		gnutls_certificate_free_credentials(ctx->cred);
-		gnutls_global_deinit();
-	}
-	free(ctx);
-}
-
-int sslready(struct ctx *ctx)
-{
-	if(ctx->ssl)return gnutls_record_check_pending(ctx->ssl);
-	else return 0;
-}
-
-ssize_t sslread(struct ctx *ctx,void *buf,size_t count)
-{
-	ssize_t l;
-	int c=0;
-	int r;
-
-	if(!ctx->ssl)return read(ctx->fd,buf,count);
-	if(!count)return 0;
-
-  repeat:	if((l=gnutls_record_recv(ctx->ssl,buf,count))>0)return l;
-
-	switch(l)
-	{
-        case GNUTLS_E_REHANDSHAKE:
-            do
-            {
-                r=gnutls_handshake(ctx->ssl);
-            } while(r<0&&!gnutls_error_is_fatal(r));
-            if(r<0)
-            {
-                fprintf(stderr,"gnutls_handshake: %s\n",
-                        gnutls_strerror(r));
-                return -1;
-            }
-        case GNUTLS_E_INTERRUPTED:
-        case GNUTLS_E_AGAIN:
-            if(++c<100)
-            {
-                usleep(10000);
-                goto repeat;
-            }
-        default:fprintf(stderr,"gnutls_record_recv: %s\n",gnutls_strerror(l));
-        case GNUTLS_E_PUSH_ERROR:
-        case GNUTLS_E_PULL_ERROR:
-            return -1;
-	}
-}
-
-ssize_t sslwrite(struct ctx *ctx,const void *buf,size_t count)
-{
-	ssize_t l;
-	int c=0;
-	int r;
-
-	if(!ctx->ssl)return write(ctx->fd,buf,count);
-	if(!count)return 0;
-
-  repeat:	if((l=gnutls_record_send(ctx->ssl,buf,count))>0)return l;
-
-	switch(l)
-	{
-        case GNUTLS_E_REHANDSHAKE:
-            do
-            {
-                r=gnutls_handshake(ctx->ssl);
-            } while(r<0&&!gnutls_error_is_fatal(r));
-            if(r<0)
-            {
-                fprintf(stderr,"gnutls_handshake: %s\n",
-                        gnutls_strerror(r));
-                return -1;
-            }
-        case GNUTLS_E_INTERRUPTED:
-        case GNUTLS_E_AGAIN:
-            if(++c<100)
-            {
-                usleep(10000);
-                goto repeat;
-            }
-        default:fprintf(stderr,"gnutls_record_send: %s\n",gnutls_strerror(l));
-        case GNUTLS_E_PUSH_ERROR:
-        case GNUTLS_E_PULL_ERROR:
-            return -1;
-	}
-}
-
 #else
 
-struct ctx *sslinit(int fd,char *cacert, char *client_cert, char *client_key)
+/**
+ * No-TLS build (HAVE_OPENSSL=no): TLS options are ignored and a bare
+ * plaintext context is returned; all I/O goes straight to read()/write().
+ *
+ * @param fd         connected socket fd
+ * @param untrusted  ignored
+ * @param cacert     ignored
+ * @param client_cert ignored
+ * @param client_key ignored
+ * @param passphrase ignored
+ * @return plaintext context, or NULL on allocation failure
+ */
+struct ctx *sslinit(int fd, int untrusted, char *cacert, char *client_cert, char *client_key, char *passphrase)
 {
+	(void)untrusted;
+	(void)cacert;
+	(void)client_cert;
+	(void)client_key;
+	(void)passphrase;
 	return newctx(fd);
 }
 
+/**
+ * Free a plaintext context (no-TLS build).
+ *
+ * @param ctx context from sslinit(); invalid afterwards
+ */
 void sslexit(struct ctx *ctx)
 {
 	free(ctx);
 }
 
+/**
+ * No bytes are ever pre-buffered without TLS (no-TLS build).
+ *
+ * @param ctx context from sslinit()
+ * @return always 0
+ */
 int sslready(struct ctx *ctx)
 {
 	return 0;
 }
 
+/**
+ * Plain socket read (no-TLS build).
+ *
+ * @param ctx   context from sslinit()
+ * @param buf   destination buffer
+ * @param count maximum bytes to read
+ * @return bytes read, 0 at EOF, or -1 on error
+ */
 ssize_t sslread(struct ctx *ctx,void *buf,size_t count)
 {
 	return read(ctx->fd,buf,count);
 }
 
+/**
+ * Plain socket write (no-TLS build).
+ *
+ * @param ctx   context from sslinit()
+ * @param buf   bytes to send
+ * @param count number of bytes to send
+ * @return bytes written, or -1 on error
+ */
 ssize_t sslwrite(struct ctx *ctx,const void *buf,size_t count)
 {
 	return write(ctx->fd,buf,count);

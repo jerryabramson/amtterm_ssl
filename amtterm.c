@@ -9,6 +9,8 @@
  *  SSL Client Certificates and logging improovements:
  *    Copyright (C) 2019 Jerry Abramson <jerry@jabramson.com>
  *
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
  *  the Free Software Foundation; either version 2 of the License, or
@@ -41,6 +43,16 @@
 
 /* ------------------------------------------------------------------ */
 
+/**
+ * cb_recv callback for the redirection engine: delivers SOL data received
+ * from the AMT host to the local terminal.
+ *
+ * @param cb_data opaque pointer supplied by the caller (unused here; the
+ *                struct redir the engine was started with)
+ * @param buf     buffer holding the received SOL payload
+ * @param len     number of bytes in @p buf
+ * @return number of bytes written to stdout, or -1 on write error
+ */
 static int recv_tty(void *cb_data, unsigned char *buf, int len)
 {
 //    struct redir *r = cb_data;
@@ -48,6 +60,16 @@ static int recv_tty(void *cb_data, unsigned char *buf, int len)
     return write(STDOUT_FILENO, buf, len);
 }
 
+/**
+ * cb_state callback for the redirection engine: reports state transitions
+ * to the terminal user. Prints the transition when verbose, announces that
+ * SOL is up (and ^] exits) when entering REDIR_RUN_SOL, and dumps the error
+ * string when the engine enters REDIR_ERROR.
+ *
+ * @param cb_data opaque pointer supplied by the caller (struct redir)
+ * @param old     state being left
+ * @param new     state being entered
+ */
 static void state_tty(void *cb_data, enum redir_state old, enum redir_state new)
 {
     struct redir *r = cb_data;
@@ -68,6 +90,17 @@ static void state_tty(void *cb_data, enum redir_state old, enum redir_state new)
     }
 }
 
+/**
+ * Main interactive I/O loop. Selects on stdin (only while SOL is running)
+ * and the AMT socket with a heartbeat-derived timeout. stdin data is
+ * forwarded to the host via redir_sol_send(); a leading ^] (0x1d) stops
+ * SOL, and LF is rewritten to CR to meet BIOS expectations. Socket data is
+ * fed to the protocol engine via redir_data(). Returns when the engine
+ * reaches REDIR_CLOSED or REDIR_ERROR.
+ *
+ * @param r redirection context
+ * @return 0 on normal exit, -1 on any I/O or protocol error
+ */
 static int redir_loop(struct redir *r)
 {
     unsigned char buf[BUFSIZE+1];
@@ -136,12 +169,20 @@ static int redir_loop(struct redir *r)
 struct termios  saved_attributes;
 int             saved_fl;
 
+/**
+ * Snapshot the stdin file status flags and termios attributes so they can
+ * be restored later by tty_restore(). Call once before any tty_*() mutation.
+ */
 static void tty_save(void)
 {
     fcntl(STDIN_FILENO,F_GETFL,&saved_fl);
     tcgetattr (STDIN_FILENO, &saved_attributes);
 }
 
+/**
+ * Disable terminal echo (based on the attributes captured by tty_save())
+ * so secrets typed at a prompt are not displayed.
+ */
 static void tty_noecho(void)
 {
     struct termios tattr;
@@ -151,6 +192,11 @@ static void tty_noecho(void)
     tcsetattr (STDIN_FILENO, TCSAFLUSH, &tattr);
 }
 
+/**
+ * Put stdin into raw mode for the SOL session: non-blocking, no signals,
+ * no line buffering, no echo. Note VTIME is (oddly) initialized from the
+ * value of STDIN_FILENO rather than a timeout.
+ */
 static void tty_raw(void)
 {
     struct termios tattr;
@@ -163,6 +209,11 @@ static void tty_raw(void)
     tcsetattr (STDIN_FILENO, TCSAFLUSH, &tattr);
 }
 
+/**
+ * Restore the stdin file status flags and termios attributes captured by
+ * tty_save(). Must be called on every exit path that follows tty_save(),
+ * including error paths, so the user's terminal is left usable.
+ */
 static void tty_restore(void)
 {
     fcntl(STDIN_FILENO,F_SETFL,saved_fl);
@@ -174,13 +225,19 @@ static void tty_restore(void)
 
 /* ------------------------------------------------------------------ */
 
+/**
+ * Print the command-line synopsis and option summary, including the
+ * TLS-specific options when built with OpenSSL.
+ *
+ * @param fp stream to write the help text to (stdout for -h, stderr on error)
+ */
 static void usage(FILE *fp)
 {
     fprintf(fp,
             "\n"
             "This is " APPNAME ", release " VERSION ", I'll establish\n"
             "serial-over-lan (sol) connections to your Intel AMT boxes.\n"
-#if defined(USE_OPENSSL) || defined(USE_GNUTLS)
+#if defined(USE_OPENSSL)
             "  - Support for AMT with TLS is available\n"
             "    with the -C command-line argument.\n"
             "  - Support for AMT with mutual TLS is also available\n"
@@ -194,7 +251,7 @@ static void usage(FILE *fp)
             "   -v            verbose (default)\n"
             "   -q            quiet\n"
             "   -L            use legacy authentication\n"
-#if defined(USE_OPENSSL) || defined(USE_GNUTLS)
+#if defined(USE_OPENSSL)
             "   -A            enable SSL and use System Trust Store\n"
             "   -N            Allow insecure server connections\n"
             "   -C cacert     enable SSL and use PEM cacert file\n"
@@ -203,7 +260,7 @@ static void usage(FILE *fp)
             "   -u user       username (default: admin)\n"
             "   -p pass       password (default: $AMT_PASSWORD)\n"
             "\n"
-#if defined(USE_OPENSSL) || defined(USE_GNUTLS)
+#if defined(USE_OPENSSL)
             "By default port 16994 (SSL: 16995) is used.\n"
 #else
             "By default port 16994 is used.\n"
@@ -215,6 +272,18 @@ static void usage(FILE *fp)
             "\n");
 }
 
+/**
+ * Entry point. Parses options (see usage()), seeds the password from
+ * $AMT_PASSWORD, prompts for anything missing (username, password, client
+ * key passphrase), then opens the connection and runs the SOL session.
+ *
+ * Accepts 1 or 2 positional arguments: host [port].
+ *
+ * @param argc argument count
+ * @param argv argument vector
+ * @return does not return; exits 0 after the session, 1 on usage or
+ *         connection failure
+ */
 int main(int argc, char *argv[])
 {
     struct redir r;
@@ -259,7 +328,7 @@ int main(int argc, char *argv[])
             case 'L':
                 r.legacy = 1;
                 break;
-#if defined(USE_OPENSSL) || defined(USE_GNUTLS)
+#if defined(USE_OPENSSL)
             case 'N':
                 r.untrusted = 1;
                 r.cacert = NULL;

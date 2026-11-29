@@ -1,0 +1,18 @@
+# build products
+amtterm
+*.o
+*.a
+mk/*.dep
+mk/*.tmp
+
+# scratch files from mk/Autoconf.mk config checks
+__actest
+__actest.c
+
+# editor / OS cruft
+*~
+*.swp
+.DS_Store
+
+# NOTE: Make.config is intentionally tracked (it caches config results);
+# do not ignore it. See GNUmakefile / INSTALL.

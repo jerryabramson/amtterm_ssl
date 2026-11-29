@@ -3,6 +3,8 @@
  *
  *  Copyright (C) 2014 Andreas Steinmetz <ast@domdv.de>
  *
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
  *  the Free Software Foundation; either version 2 of the License, or
@@ -95,6 +97,10 @@
         len-=blen;                              \
     } while(0)
 
+/**
+ * Streaming MD5 state: chaining variables, total byte count, a 64-byte
+ * block accumulator and how much of it is filled.
+ */
 typedef struct
 {
 	uint32_t md5[4];
@@ -103,6 +109,15 @@ typedef struct
 	uint8_t size;
 } md5_ctx;
 
+/**
+ * One-shot MD5 compression: runs the four 16-round groups (64 steps) of
+ * RFC 1321 over one 64-byte block, byte-swapping it into little-endian
+ * words on entry and accumulating the result into the chaining variables.
+ * Fully unrolled; endian-safe by construction.
+ *
+ * @param md5   4-word MD5 state to update in place
+ * @param block exactly 64 bytes of input
+ */
 static void md5block(uint32_t *md5,uint8_t *block)
 {
 	register uint32_t a;
@@ -574,6 +589,11 @@ static void md5block(uint32_t *md5,uint8_t *block)
 	md5[3]+=d;
 }
 
+/**
+ * Initialize an MD5 context with the RFC 1321 magic constants.
+ *
+ * @param ptr context to (re)initialize
+ */
 static void md5init(register md5_ctx *ptr)
 {
 	ptr->total=ptr->size=0;
@@ -583,8 +603,16 @@ static void md5init(register md5_ctx *ptr)
 	ptr->md5[3]=0x10325476;
 }
 
+/**
+ * Feed more data into a running MD5 computation, compressing full 64-byte
+ * blocks as they become available and buffering the remainder.
+ *
+ * @param data   input bytes
+ * @param length number of input bytes
+ * @param ptr    context previously initialized with md5init()
+ */
 static void md5next(register uint8_t *data,register uint32_t length,
-                    register md5_ctx *ptr)
+                     register md5_ctx *ptr)
 {
 	register uint32_t i;
 
@@ -606,6 +634,13 @@ static void md5next(register uint8_t *data,register uint32_t length,
 	ptr->size=(uint8_t)(i);
 }
 
+/**
+ * Finish an MD5 computation: appends the 0x80 pad byte and the 64-bit
+ * bit-count, processes the final block, and writes the digest.
+ *
+ * @param result buffer for the 16-byte digest (little-endian order)
+ * @param ptr    context fed with md5next(); invalid afterwards
+ */
 static void md5end(register uint8_t *result,register md5_ctx *ptr)
 {
 	register uint32_t i=ptr->size;
@@ -648,6 +683,13 @@ static void md5end(register uint8_t *result,register md5_ctx *ptr)
 	result[15]=(uint8_t)((ptr->md5[3])>>24);
 }
 
+/**
+ * Lowercase hex-encode a binary buffer.
+ *
+ * @param bin bytes to encode
+ * @param len number of bytes
+ * @param hex output buffer, must hold 2*len+1 bytes (NUL-terminated)
+ */
 static void bin2hex(unsigned char *bin,int len,char *hex)
 {
 	while(len--)
@@ -662,6 +704,26 @@ static void bin2hex(unsigned char *bin,int len,char *hex)
 	*hex=0;
 }
 
+/**
+ * Perform the AMT session authentication handshake over the caller-supplied
+ * io() transport. Negotiates an auth method (TYPE_METHODS query, then
+ * preferring RFC 2617 digest, RFC 2069 digest, or plaintext), and for the
+ * digest methods runs the usual MD5 chain:
+ *   HA1 = MD5(user:realm:pass), HA2 = MD5(POST:/RedirectionService),
+ *   response = MD5(HA1:nonce[:nc:cnonce:qop]:HA2)
+ * with the cnonce derived from the RANDOM io() source. All framing uses the
+ * put_header/get_header/put_element/get_element macros; the URI is fixed to
+ * /RedirectionService with method POST and nc 00000002. The scratch buffer
+ * holding credentials is zeroed before returning.
+ *
+ * @param mode nonzero to wait for and verify the final AUTHENTICATE_SESSION_REPLY
+ * @param user username (max MAX_USER)
+ * @param pass password (max MAX_PASS)
+ * @param io   transport callback: io(parm, data, len, READ|WRITE|RANDOM)
+ * @param parm opaque pointer passed back to io (the struct redir)
+ * @return 0 on success, -1 on protocol/transport error, -2 when mode is
+ *         set and the server rejected the credentials
+ */
 int authenticate(int mode,char *user,char *pass,
                  int (*io)(void *parm,unsigned char *data,int len,int mode),void *parm)
 {

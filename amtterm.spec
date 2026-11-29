@@ -33,7 +33,7 @@ desktop-file-install --dir=%{buildroot}%{_datadir}/applications/ \
     %{buildroot}/%{_datadir}/applications/gamt.desktop
 
 %files
-%doc COPYING
+%doc LICENSE
 %{_bindir}/amtterm
 %{_bindir}/amttool
 %{_bindir}/gamt
