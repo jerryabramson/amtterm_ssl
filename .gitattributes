@@ -1,0 +1,16 @@
+# Normalize line endings regardless of contributors' core.autocrlf
+* text=auto eol=lf
+
+# Explicit for known text types
+*.c      text eol=lf
+*.h      text eol=lf
+*.mk     text eol=lf
+*.man    text eol=lf
+*.md     text eol=lf
+*.html   text eol=lf
+*.spec   text eol=lf
+*.sh     text eol=lf
+GNUmakefile text eol=lf
+Make.config text eol=lf
+INSTALL  text eol=lf
+LICENSE  text eol=lf
